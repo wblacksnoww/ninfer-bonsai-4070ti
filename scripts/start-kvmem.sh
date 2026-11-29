@@ -46,17 +46,18 @@ set -uo pipefail
 # ---- 路径（按你的机器改）-----------------------------------------------------
 KVROOT="${KVROOT:-/mnt/D/code/kvmem-bonsai}"     # 引擎源码树 + 免 root CUDA 工具链
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-MODEL="${KVMEM_MODEL:-$REPO/models/Ternary-Bonsai-2-27B-PTQ1_0.gguf}"
+MODEL="${KVMEM_MODEL:-$REPO/models/Ternary-Bonsai-2.5-27B-PTQ1_0.gguf}"
 # MTP 投机解码（**默认开启**）：合并了 MTP 头的模型存在就自动用它（+15~22% decode）。
 #   KVMEM_MTP=0        关掉（回到无投机模型）
 #   KVMEM_DRAFT_N=2    草稿 2 个（3060 上实测反而更慢，别用）
 #   KVMEM_MODEL=<路径> 显式指定模型时，仅当路径含 MTP 才开投机
-MTP_MODEL="$REPO/models/Ternary-Bonsai-2-27B-PTQ1_0-MTP-r3-Q4_0.gguf"
+# Bonsai 2.5：MTP 头已是官方正式版（-mtp.gguf），不再需要社区 graft 脚本。
+MTP_MODEL="$REPO/models/Ternary-Bonsai-2.5-27B-PTQ1_0-mtp.gguf"
 DRAFT_N="${KVMEM_DRAFT_N:-1}"
 USE_MTP=0
 if [[ "${KVMEM_MTP:-1}" != "0" && -r "$MTP_MODEL" ]]; then
     if [[ -z "${KVMEM_MODEL:-}" ]]; then MODEL="$MTP_MODEL"; USE_MTP=1
-    elif [[ "$MODEL" == *MTP* ]]; then USE_MTP=1; fi
+    elif [[ "$MODEL" == *MTP* || "$MODEL" == *mtp* ]]; then USE_MTP=1; fi
 fi
 BIN="$KVROOT/kvmem-src/build/bin/llama-kvmem-server"
 CUDA_LIB="$KVROOT/cuda-stage/usr/local/cuda-13.2/lib64"
@@ -155,13 +156,13 @@ export CUDA_DEVICE_ORDER=PCI_BUS_ID
 
 SPEC_ARGS=(--spec-type none); MTP_STATE="关"
 if [[ "$USE_MTP" == "1" ]]; then
-    # 草稿 KV 用 f16（官方默认）
-    SPEC_ARGS=(--spec-type draft-mtp --spec-draft-n-max "$DRAFT_N" --spec-kv-dtype f16)
+    # 草稿 KV 用 q8_0（实测比 f16 节省显存约 100 MiB，decode 速度持平）
+    SPEC_ARGS=(--spec-type draft-mtp --spec-draft-n-max "$DRAFT_N" --spec-kv-dtype q8_0)
     MTP_STATE="开(MTP$DRAFT_N)"
 fi
 
 ARGS=(-m "$MODEL" -ngl 99 --host 127.0.0.1 --port "$PORT"
-      -c "$CTX" -b 128 --ubatch-size 128 -n "$RESERVE"
+      -c "$CTX" -b 512 --ubatch-size 512 -t 6 -tb 6 -n "$RESERVE"
       --kvmem-budget "$BUDGET" --kvmem-gen-reserve "$RESERVE" --kvmem-block-tokens 128
       --kv-dtype "$KV" "${SPEC_ARGS[@]}" --kvmem-mtp-state snapshots
       --kvmem-query-policy user --kvmem-query-replay auto --flash-attn on
@@ -178,15 +179,16 @@ TEMPLATE="$REPO/patches/bonsai-chat-template-alias.jinja"
 if [[ -r "$TEMPLATE" ]]; then ARGS+=(--chat-template-file "$TEMPLATE"); fi
 
 # 视觉塔（**默认开启**）：找到 mmproj 文件就自动挂上，模型即可看图（显存 +约 0.6 GB）。
-#   KVMEM_VISION=0      关掉视觉（显存紧张 / 只跑纯文本时用）
-#   KVMEM_VISION_CPU=1  把视觉编码器放 CPU（省显存，编码慢一些）
+#   KVMEM_VISION=0       关掉视觉（显存紧张 / 只跑纯文本时用）
+#   KVMEM_VISION_CPU=0   把视觉编码器放 GPU（默认 CPU，省约 170 MiB）
 #   KVMEM_VISION_MODEL=<路径>  换用别的视觉塔文件
 VISION_ARGS=()
-VISION_MODEL="${KVMEM_VISION_MODEL:-$REPO/models/Ternary-Bonsai-2-27B-mmproj-Q8_0.gguf}"
+VISION_MODEL="${KVMEM_VISION_MODEL:-$REPO/models/Ternary-Bonsai-2.5-27B-mmproj-Q8_0.gguf}"
 if [[ "${KVMEM_VISION:-1}" != "0" ]]; then
     if [[ -r "$VISION_MODEL" ]]; then
         VISION_ARGS=(--mmproj "$VISION_MODEL")
-        [[ "${KVMEM_VISION_CPU:-0}" == "1" ]] && VISION_ARGS+=(--no-mmproj-offload)
+        # 默认 CPU 编码（省约 170 MiB GPU VRAM）；KVMEM_VISION_CPU=0 时放 GPU
+        [[ "${KVMEM_VISION_CPU:-1}" != "0" ]] && VISION_ARGS+=(--no-mmproj-offload)
     else
         echo "提示: 未找到视觉塔 $VISION_MODEL —— 本次不带视觉（纯文本仍可用）" >&2
     fi

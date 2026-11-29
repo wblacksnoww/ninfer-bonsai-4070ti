@@ -69,19 +69,32 @@ if tmpl is None:
 report = []
 
 # ---- 补丁 1：reasoning_effort 别名 ----
+# 官方 2.5 模型卡声明 low effort 语义不支持（选了会接近 xhigh），但 GGUF 内嵌模板
+# 与 Bonsai 2 逐字节相同、仍保留 low 分支；这里按模板实际结构自动探测，两代都走 low 别名。
 anchor1 = "{%- set resolved_reasoning_effort = reasoning_effort|default('xhigh') %}"
-patch1 = anchor1 + """
-    {#- sm86 兼容补丁：客户端常见 high/max/minimal 等写法（ZCode 发 high）-> 归一 #}
-    {%- if resolved_reasoning_effort in ('high', 'max', 'maximum', 'highest') %}{%- set resolved_reasoning_effort = 'xhigh' %}
-    {%- elif resolved_reasoning_effort in ('minimal', 'min', 'lowest') %}{%- set resolved_reasoning_effort = 'low' %}
-    {%- elif resolved_reasoning_effort in ('mid', 'default', 'auto') %}{%- set resolved_reasoning_effort = 'medium' %}
-    {%- elif resolved_reasoning_effort not in ('xhigh', 'medium', 'low') %}{%- set resolved_reasoning_effort = 'xhigh' %}
-    {%- endif %}"""
+has_low = "resolved_reasoning_effort == 'low'" in tmpl or "'low'" in tmpl
+if has_low:
+    valid_efforts = "('xhigh', 'medium', 'low')"
+    low_fallback = "low"
+    low_alias_line = "    {%- elif resolved_reasoning_effort in ('minimal', 'min', 'lowest') %}{%- set resolved_reasoning_effort = 'low' %}"
+else:
+    valid_efforts = "('xhigh', 'medium')"
+    low_fallback = "medium"
+    low_alias_line = "    {%- elif resolved_reasoning_effort in ('minimal', 'min', 'lowest') %}{%- set resolved_reasoning_effort = 'medium' %}"
+
+patch1 = anchor1 + f"""
+    {{#- sm86 兼容补丁：客户端常见 high/max/minimal 等写法（ZCode 发 high）-> 归一 #}}
+    {{%- if resolved_reasoning_effort in ('high', 'max', 'maximum', 'highest') %}}{{%- set resolved_reasoning_effort = 'xhigh' %}}
+{low_alias_line}
+    {{%- elif resolved_reasoning_effort in ('mid', 'default', 'auto') %}}{{%- set resolved_reasoning_effort = 'medium' %}}
+    {{%- elif resolved_reasoning_effort not in {valid_efforts} %}}{{%- set resolved_reasoning_effort = 'xhigh' %}}
+    {{%- endif %}}"""
+
 if 'resolved_reasoning_effort in (\'high\'' in tmpl:
     report.append('补丁1 已存在（跳过）')
 elif anchor1 in tmpl:
     tmpl = tmpl.replace(anchor1, patch1, 1)
-    report.append('补丁1 已应用（reasoning_effort 别名）')
+    report.append(f'补丁1 已应用（reasoning_effort 别名；low effort: {"有" if has_low else "无，minimal→medium"}）')
 else:
     raise SystemExit('模板结构与预期不符（找不到 effort 锚点），请人工确认后再打')
 

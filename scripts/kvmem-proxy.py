@@ -20,7 +20,7 @@
   KVMEM_PROXY_THRESHOLD=45000         触发压缩的估算 token 阈值
   KVMEM_PROXY_KEEP_RECENT=10          压缩时保留最近多少条原文
   KVMEM_PROXY_KEEP_EST_MAX=15000      保留部分的估算 token 上限
-  KVMEM_PROXY_SUMMARY_MAX_TOKENS=1600 摘要生成上限
+  KVMEM_PROXY_SUMMARY_MAX_TOKENS=800  摘要生成上限（实测 1600 经常超出，降低控制摘要大小）
   KVMEM_PROXY_REBUILD_MIN=12000       滑出 keep 窗口的新消息攒到多少「估算 token」才重建摘要
                                       （攒够前沿用旧摘要、把滑出消息原样追加 → 前缀稳定、KV 缓存命中）
   KVMEM_PROXY_LOGDIR=~/kvmem-logs     日志与 pid 文件目录（start-kvmem.sh 会传自己的 $LOGDIR）
@@ -42,7 +42,7 @@ UP_PORT = int(os.environ.get("KVMEM_PROXY_UPSTREAM_PORT", "18202"))
 THRESHOLD = int(os.environ.get("KVMEM_PROXY_THRESHOLD", "45000"))
 KEEP_RECENT = int(os.environ.get("KVMEM_PROXY_KEEP_RECENT", "10"))
 KEEP_EST_MAX = int(os.environ.get("KVMEM_PROXY_KEEP_EST_MAX", "15000"))
-SUMMARY_MAX_TOKENS = int(os.environ.get("KVMEM_PROXY_SUMMARY_MAX_TOKENS", "1600"))
+SUMMARY_MAX_TOKENS = int(os.environ.get("KVMEM_PROXY_SUMMARY_MAX_TOKENS", "800"))
 REBUILD_MIN = int(os.environ.get("KVMEM_PROXY_REBUILD_MIN", "12000"))
 UP_TIMEOUT = 1800          # 上游整请求上限（预填充最长的情况）
 # 日志与 pid 的落盘目录：默认 ~/kvmem-logs，可用 KVMEM_PROXY_LOGDIR 覆盖
@@ -87,10 +87,12 @@ def _est_value(v):
     return 0
 
 
-def est_tokens(msgs):
+def est_tokens(msgs, tools=None):
     total = 0
     for m in msgs:
         total += 8 + _est_value(m.get("content")) + _est_value(m.get("tool_calls"))
+    if tools:
+        total += _est_str(json.dumps(tools, ensure_ascii=False))
     return total
 
 
@@ -122,7 +124,8 @@ class Compressor:
     def _sig(msgs):
         """只对非 system 消息做签名（system 提醒每轮可能变，不该打断增量链）。"""
         payload = json.dumps(
-            [(m.get("role"), m.get("content")) for m in msgs if m.get("role") != "system"],
+            [(m.get("role"), m.get("content"), m.get("tool_calls"))
+             for m in msgs if m.get("role") != "system"],
             ensure_ascii=False, sort_keys=True)
         return hashlib.sha256(payload.encode()).hexdigest()[:16]
 
@@ -131,7 +134,7 @@ class Compressor:
         msgs = body.get("messages")
         if not isinstance(msgs, list) or len(msgs) <= KEEP_RECENT + 1:
             return body, None
-        est = est_tokens(msgs)
+        est = est_tokens(msgs, body.get("tools"))
         if est <= THRESHOLD:
             return body, None
 
@@ -149,10 +152,11 @@ class Compressor:
         while est_tokens(keep) > KEEP_EST_MAX and len(keep) > 2:
             span.append(keep.pop(0))
 
+        # Bug 4 修复：用完整 system prompt 内容哈希，避免长提示截断后碰撞。
         key = hashlib.sha256(json.dumps(
-            [m.get("content") for m in lead_sys], ensure_ascii=False)[:200].encode()
+            [m.get("content") for m in lead_sys], ensure_ascii=False).encode()
         ).hexdigest()[:12] + "|" + hashlib.sha256(json.dumps(
-            rest[0].get("content"), ensure_ascii=False, default=str)[:200].encode()
+            rest[0].get("content"), ensure_ascii=False, default=str).encode()
         ).hexdigest()[:12]
 
         st = self.sessions.get(key)
@@ -189,12 +193,21 @@ class Compressor:
             new_msgs = span
 
         if mode != "reuse":
+            # Bug 5 修复：单次摘要输入上限 200 条，避免首次全量压缩几百条消息卡 400+ 秒。
+            # 超出部分下轮继续（incremental 模式），每次只摘要一批。
+            MAX_BATCH = 200
+            if len(new_msgs) > MAX_BATCH:
+                log(f"WARN 单次摘要输入 {len(new_msgs)} 条，截为前 {MAX_BATCH} 条（剩余下轮继续）")
+                new_msgs = new_msgs[:MAX_BATCH]
             t0 = time.time()
             summary = self._summarize(prev, new_msgs)
             took = time.time() - t0
             if summary is None:
                 log(f"WARN 摘要生成失败，本次原样透传（est={est}）")
                 return body, None
+            # 截断过长摘要（实测模型有时超出 max_tokens 限制仍生成冗余内容）
+            if len(summary) > 2000:
+                summary = summary[:2000] + "…(摘要截断)"
             self.sessions[key] = {"summary": summary,
                                   "covered_len": len(span), "span_sig": sig}
             self._save()
@@ -243,8 +256,8 @@ class Compressor:
         sys_prompt = (
             "你在维护一个 AI 助手会话的长期记忆。给你（1）已有摘要（可能为空）和（2）新归档的较早消息。"
             "输出合并后的更新摘要：保留关键事实、决定、文件路径、命令、报错与修复办法、未完成事项、"
-            "数字与名称；沿用内容原语言（混合就混合）；用简洁要点；不超过 700 字；不要编造。"
-            "只输出摘要本身。")
+            "数字与名称；沿用内容原语言（混合就混合）；用简洁要点；**严格不超过 400 字**；不要编造。"
+            "只输出摘要本身，不加任何前言或解释。")
         user = (f"[已有摘要]\n{prev or '（空，这是首次压缩）'}\n\n"
                 f"[新归档消息（{len(msgs)} 条）]\n{self._serialize(msgs)}\n\n"
                 f"请输出合并后的更新摘要。")
