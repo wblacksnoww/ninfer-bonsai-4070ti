@@ -11,7 +11,7 @@
 #   5) 经压缩代理真实生成一句话，回答非空
 #
 # 用法: ./docker/kvmem/verify.sh [镜像名]      # 默认 llama-kvmem-bonsai:cuda13.3-arch86
-# 说明: 需要 models/ 下有 .gguf；CPU 生成一句约 1~2 分钟（GPU 上只需几秒）。
+# 说明: 需要 models/ 下有 Bonsai 2.5 的 .gguf；CPU 生成一句约 1~2 分钟（GPU 上只需几秒）。
 # =============================================================================
 set -euo pipefail
 
@@ -53,7 +53,7 @@ fi
 out="$(docker run --rm --gpus all -e KVMEM_MODEL=/nope.gguf "$IMG" 2>&1 || true)"
 grep -q "缺模型" <<<"$out" && say "③ 缺模型时给出明确提示" "✓" || { say "③ 缺模型时给出明确提示" "✗"; fail=1; }
 
-if [[ ! -r "$MODELS/Ternary-Bonsai-2-27B-PTQ1_0.gguf" ]]; then
+if [[ ! -r "$MODELS/Ternary-Bonsai-2.5-27B-PTQ1_0.gguf" ]]; then
     echo "  （models/ 下没有模型，跳过 ④⑤⑥；把 .gguf 放进去可跑完整自检）"
     [[ "$fail" == "0" ]] && echo "== 结论：基础检查通过（未做推理链路）==" || echo "== 结论：有失败项 =="
     exit "$fail"

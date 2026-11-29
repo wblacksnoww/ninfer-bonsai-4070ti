@@ -9,7 +9,7 @@
 #   KVMEM_BUDGET=24576               GPU 检索窗口
 #   KVMEM_KV=q8_0                    KV 量化档（30 系没有 FP8 张量核，别用 fp8）
 #   KVMEM_MTP=1                      有 MTP 模型就自动开投机（0 关）
-#   KVMEM_VISION=1                   有视觉塔就自动开（KVMEM_VISION_CPU=1 编码器放 CPU）
+#   KVMEM_VISION=1                   有视觉塔就自动开（默认 CPU 编码；=0 放 GPU）
 #   KVMEM_PROXY=1                    起上下文自动压缩代理（0 关）
 #   KVMEM_PROXY_THRESHOLD=45000      代理触发压缩的估算 token 阈值
 #   KVMEM_NGL=99                     卸载到 GPU 的层数（99=全部；0=纯 CPU，用于不带显卡的自检）
@@ -19,7 +19,7 @@ set -euo pipefail
 
 # 记下用户是否显式指定了模型（决定后面能不能自动切到 MTP 合并版）
 MODEL_EXPLICIT="${KVMEM_MODEL:-}"
-: "${KVMEM_MODEL:=/models/Ternary-Bonsai-2-27B-PTQ1_0.gguf}"
+: "${KVMEM_MODEL:=/models/Ternary-Bonsai-2.5-27B-PTQ1_0.gguf}"
 : "${KVMEM_CTX:=131072}"
 : "${KVMEM_RESERVE:=10240}"
 : "${KVMEM_BUDGET:=24576}"
@@ -40,16 +40,17 @@ MODEL_DIR="$(dirname "$KVMEM_MODEL")"
 }
 
 # ---- 可选件：MTP 投机（+15~22% 出字）与视觉塔，都是「文件在就自动开」 ----
-MTP="$MODEL_DIR/Ternary-Bonsai-2-27B-PTQ1_0-MTP-r3-Q4_0.gguf"
-MMPROJ="$MODEL_DIR/Ternary-Bonsai-2-27B-mmproj-Q8_0.gguf"
+# Bonsai 2.5：MTP 头已是官方正式版（-mtp.gguf），不再需要社区 graft 脚本。
+MTP="$MODEL_DIR/Ternary-Bonsai-2.5-27B-PTQ1_0-mtp.gguf"
+MMPROJ="$MODEL_DIR/Ternary-Bonsai-2.5-27B-mmproj-Q8_0.gguf"
 
 # 注意：开投机必须**换用合并了 MTP 头的模型**，只加 --spec-type 会报
 #   "model doesn't contain MTP layers"（实测踩过）
 SPEC=(--spec-type none); MTP_STATE=关
 if [[ "${KVMEM_MTP:-1}" != "0" && -r "$MTP" ]]; then
-    if [[ -z "$MODEL_EXPLICIT" || "$MODEL" == *MTP* ]]; then
+    if [[ -z "$MODEL_EXPLICIT" || "$MODEL" == *MTP* || "$MODEL" == *mtp* ]]; then
         MODEL="$MTP"
-        SPEC=(--spec-type draft-mtp --spec-draft-n-max "${KVMEM_DRAFT_N:-1}" --spec-kv-dtype f16)
+        SPEC=(--spec-type draft-mtp --spec-draft-n-max "${KVMEM_DRAFT_N:-1}" --spec-kv-dtype q8_0)
         MTP_STATE="开(MTP${KVMEM_DRAFT_N:-1})"
     fi
 fi
@@ -57,7 +58,7 @@ fi
 VISION=(); VISION_STATE=关
 if [[ "${KVMEM_VISION:-1}" != "0" && -r "$MMPROJ" ]]; then
     VISION=(--mmproj "$MMPROJ")
-    [[ "${KVMEM_VISION_CPU:-0}" == "1" ]] && VISION+=(--no-mmproj-offload)
+    [[ "${KVMEM_VISION_CPU:-1}" != "0" ]] && VISION+=(--no-mmproj-offload)
     VISION_STATE=开
 fi
 
@@ -79,7 +80,7 @@ echo "llama-kvmem-server 启动 | 模型=$(basename "$MODEL") ｜ 引擎 :$KVMEM
 
 exec "$BIN" \
     -m "$MODEL" -ngl "${KVMEM_NGL:-99}" --host 0.0.0.0 --port "$KVMEM_ENGINE_PORT" \
-    -c "$KVMEM_CTX" -b 128 --ubatch-size 128 -n "$KVMEM_RESERVE" \
+    -c "$KVMEM_CTX" -b 512 --ubatch-size 512 -t 6 -tb 6 -n "$KVMEM_RESERVE" \
     --kvmem-budget "$KVMEM_BUDGET" --kvmem-gen-reserve "$KVMEM_RESERVE" --kvmem-block-tokens 128 \
     --kv-dtype "$KVMEM_KV" "${SPEC[@]}" --kvmem-mtp-state snapshots \
     --kvmem-query-policy user --kvmem-query-replay auto --flash-attn on \

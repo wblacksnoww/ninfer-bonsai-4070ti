@@ -103,33 +103,33 @@ docker run -d --name kvmem-3060 --gpus all --restart unless-stopped \
 
 | 文件 | 必需 | 说明 |
 |---|---|---|
-| `Ternary-Bonsai-2-27B-PTQ1_0.gguf`（5.95 GB） | ✅ | 主模型（魔搭/HF：`prism-ml/Ternary-Bonsai-2-27B-gguf`） |
-| `Ternary-Bonsai-2-27B-PTQ1_0-MTP-r3-Q4_0.gguf`（6.19 GB） | 可选 | 合并了 MTP 头 → 出字 +15~22%（`patches/` 里有 graft 脚本说明） |
-| `Ternary-Bonsai-2-27B-mmproj-Q8_0.gguf`（0.63 GB） | 可选 | 视觉塔 → 能贴图 |
+| `Ternary-Bonsai-2.5-27B-PTQ1_0.gguf`（5.93 GB） | ✅ | 主模型（魔搭/HF：`prism-ml/Ternary-Bonsai-2.5-27B-gguf`） |
+| `Ternary-Bonsai-2.5-27B-PTQ1_0-mtp.gguf`（6.2 GB） | 可选 | 官方 MTP 合并版 → 出字 +15~22%（2.5 起不再需要社区 graft） |
+| `Ternary-Bonsai-2.5-27B-mmproj-Q8_0.gguf`（0.63 GB） | 可选 | 视觉塔 → 能贴图（与 Bonsai 2 的塔逐字节相同） |
 
 **文件在同目录就自动启用**（`KVMEM_MTP=0` / `KVMEM_VISION=0` 可分别关掉）。
 
-**一条命令下载主模型**（走 hf-mirror 国内直连，实测 ~35 MB/s；SHA256 已与 HF 核对）：
+**一条命令下载主模型**（走 hf-mirror 国内直连，实测 ~35 MB/s；SHA256 为本地实测值）：
 
 ```bash
-curl -L --noproxy '*' -o models/Ternary-Bonsai-2-27B-PTQ1_0.gguf \
-  https://hf-mirror.com/prism-ml/Ternary-Bonsai-2-27B-gguf/resolve/main/Ternary-Bonsai-2-27B-PTQ1_0.gguf
-sha256sum models/Ternary-Bonsai-2-27B-PTQ1_0.gguf   # 期望 53107f530aa52eb00912263ab1ee29bd199261c87cd7b4ad4ca1318c1fe33ee3
+curl -L --noproxy '*' -o models/Ternary-Bonsai-2.5-27B-PTQ1_0.gguf \
+  https://hf-mirror.com/prism-ml/Ternary-Bonsai-2.5-27B-gguf/resolve/main/Ternary-Bonsai-2.5-27B-PTQ1_0.gguf
+sha256sum models/Ternary-Bonsai-2.5-27B-PTQ1_0.gguf   # 期望 929560ec9d37cf3cadd4b00cc87b51c570082a628dd830b4692dc0b2ed18dbbe
 ```
 
 可选两个（**放进同一个目录即自动启用**）：
 
 ```bash
-# MTP 合并版（+15~22% 出字；合并方法见仓库 patches/）
-curl -L --noproxy '*' -o models/Ternary-Bonsai-2-27B-PTQ1_0-MTP-r3-Q4_0.gguf \
-  https://hf-mirror.com/prism-ml/Ternary-Bonsai-2-27B-gguf/resolve/main/Ternary-Bonsai-2-27B-PTQ1_0-MTP-r3-Q4_0.gguf 2>/dev/null || true
+# MTP 合并版（官方正式版，+15~22% 出字）
+curl -L --noproxy '*' -o models/Ternary-Bonsai-2.5-27B-PTQ1_0-mtp.gguf \
+  https://hf-mirror.com/prism-ml/Ternary-Bonsai-2.5-27B-gguf/resolve/main/Ternary-Bonsai-2.5-27B-PTQ1_0-mtp.gguf
 # 视觉塔（能贴图）
-curl -L --noproxy '*' -o models/Ternary-Bonsai-2-27B-mmproj-Q8_0.gguf \
-  https://hf-mirror.com/prism-ml/Ternary-Bonsai-2-27B-gguf/resolve/main/Ternary-Bonsai-2-27B-mmproj-Q8_0.gguf
+curl -L --noproxy '*' -o models/Ternary-Bonsai-2.5-27B-mmproj-Q8_0.gguf \
+  https://hf-mirror.com/prism-ml/Ternary-Bonsai-2.5-27B-gguf/resolve/main/Ternary-Bonsai-2.5-27B-mmproj-Q8_0.gguf
 ```
 
-> MTP 合并版是用 `scripts`+`patches` 里的 graft 流程现场生成的（HF 上**没有**这个合并文件）⇒
-> 从零复现时先下**主模型**，再按仓库 `patches/` 的说明合并；只想直接跑就只下主模型即可。
+> Bonsai 2.5 起 MTP 头是官方正式版（`-mtp.gguf`），HF/魔搭仓库直接提供，**不再需要**社区 graft 流程。
+> 只想跑纯文本就只下主模型；三件放同一目录即自动启用投机与视觉。
 
 ## 3. 运行
 
@@ -164,7 +164,7 @@ docker run --rm -it --gpus all \
 | `KVMEM_BUDGET` | 24576 | GPU 检索窗口 |
 | `KVMEM_KV` | q8_0 | KV 量化档（**30 系没有 FP8 张量核，不要 fp8**） |
 | `KVMEM_MTP` / `KVMEM_DRAFT_N` | 1 / 1 | MTP 投机；`DRAFT_N=2` 在 3060 上实测更慢 |
-| `KVMEM_VISION` / `KVMEM_VISION_CPU` | 1 / 0 | 视觉塔；`CPU=1` 编码器放 CPU 省显存 |
+| `KVMEM_VISION` / `KVMEM_VISION_CPU` | 1 / 1 | 视觉塔；默认 CPU 编码省约 170 MiB，`=0` 放 GPU |
 | `KVMEM_PROXY` / `KVMEM_PROXY_THRESHOLD` | 1 / 45000 | 上下文自动压缩代理与其触发阈值 |
 
 > ⚠️ **提示长度硬上限** = `KVMEM_CTX − KVMEM_RESERVE`（131072−10240 = 120832）。
